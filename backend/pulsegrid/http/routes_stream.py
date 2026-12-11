@@ -7,9 +7,17 @@ from pydantic import BaseModel, Field
 
 from pulsegrid.http.deps import get_principal
 from pulsegrid.pipeline.hexbody import HexSyntax
+from pulsegrid.policy import route_declaration
 from pulsegrid.security.hmac_session import Principal
 
 router = APIRouter()
+
+
+@router.get("/route")
+def route_policy(principal: Principal = Depends(get_principal)) -> dict:
+    """pulsegrid-01 选定的远动账实路线：乙路径，锁定且不得混用。"""
+    del principal
+    return route_declaration()
 
 
 class PreviewBody(BaseModel):

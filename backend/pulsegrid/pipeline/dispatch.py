@@ -8,9 +8,10 @@ from pulsegrid.asdu.measurand import ENGINEERING_TYPES
 from pulsegrid.asdu.type_catalog import TypeCatalog
 from pulsegrid.link.apci import parse_apci
 from pulsegrid.link.seq_window import PeerSlot
-from pulsegrid.pipeline.hexbody import FrameSlice, HexSyntax, ca_hint, parse_hex, split_apdu
+from pulsegrid.pipeline.hexbody import FrameSlice, HexSyntax, best_effort_ca, ca_hint, parse_hex, split_apdu
 from pulsegrid.pipeline.reasons import explain
 from pulsegrid.pipeline.verdict import FrameVerdict
+from pulsegrid.policy import route_declaration
 from pulsegrid.store.sqlite_store import SqliteStore
 from pulsegrid.yard.catalog import Point, YardBook, kind_accepts
 
@@ -40,7 +41,7 @@ class Dispatcher:
         slices = self._slices(hex_body)
         slots = self._load_slots()
         verdicts = self._walk(slices, slots, badge, note)
-        return {"frames": [item.to_dict() for item in verdicts]}
+        return {"route": route_declaration(), "frames": [item.to_dict() for item in verdicts]}
 
     def ingest(self, *, badge: str, batch_no: str, hex_body: str, note: str) -> dict:
         slices = self._slices(hex_body)
@@ -92,6 +93,7 @@ class Dispatcher:
                 if slot.dirty:
                     self.store.save_link(slot.to_row())
         return {
+            "route": route_declaration(),
             "inbox_id": inbox_id,
             "batch_no": batch_no,
             "frame_count": len(verdicts),
@@ -139,8 +141,18 @@ class Dispatcher:
                 verdicts.append(self._bad(index, hx, "BAD", "APCI_START", "出现无法对齐的字节"))
                 continue
             if piece.broken:
-                detail = "声明长度超出剩余缓冲" if piece.declared is not None else "长度字节缺失"
-                verdicts.append(self._bad(index, hx, "BAD", "APCI_LEN", detail))
+                actual = piece.actual if piece.actual is not None else max(0, len(piece.raw) - 2)
+                if piece.declared is not None:
+                    detail = (
+                        f"报头声明长度{piece.declared}大于实际剩余{actual}字节，"
+                        "畸形帧精准剥离入隔离廊，不进遥测册"
+                    )
+                else:
+                    detail = "长度字节缺失，畸形帧剥离入隔离廊"
+                ca = best_effort_ca(piece.raw)
+                if ca is not None and not self.yard.has_ca(ca):
+                    ca = None
+                verdicts.append(self._bad(index, hx, "BAD", "APCI_LEN", detail, common_addr=ca))
                 continue
             apci = parse_apci(piece.raw)
             if apci.error:
